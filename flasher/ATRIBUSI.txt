@@ -1,0 +1,2 @@
+Halaman flasher ini adalah salinan dari Telink Flasher v14.4 (atc1441 dan pvvx), https://github.com/pvvx/ATC_MiThermometer, lisensi MIT (lihat LICENSE).
+Perubahan: file diambil dari folder ini (bukan dari internet), tombol kembali ke aplikasi, dan firmware.json dipangkas hanya untuk MJWSD05MMC.
