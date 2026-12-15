@@ -1,5 +1,5 @@
 {
-  "version": "1.0.1",
+  "version": "1.0.2",
   "released": "2026-12-15",
-  "notes": "Tombol Hapus data per alat untuk mengulang dari nol, dan data berwaktu masa depan diabaikan."
+  "notes": "Kartu alat menampilkan status Tersambung/Terputus, dan alat yang sudah dikenal bisa disambungkan langsung dari kartunya tanpa mencari di daftar Bluetooth."
 }
