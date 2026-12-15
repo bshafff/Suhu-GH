@@ -1,5 +1,5 @@
 {
-  "version": "1.0.0",
+  "version": "1.0.1",
   "released": "2026-12-15",
-  "notes": "Dashboard grafik, daftar alat, flash dari aplikasi, koreksi jam alat otomatis."
+  "notes": "Tombol Hapus data per alat untuk mengulang dari nol, dan data berwaktu masa depan diabaikan."
 }

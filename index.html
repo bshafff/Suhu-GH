@@ -205,7 +205,7 @@ async function pull(){
     const send=a=>{const u=Uint8Array.from(a);return c.properties.writeWithoutResponse?c.writeValueWithoutResponse(u):c.writeValue(u)};
     const prev=await getDev(name);
     const last=prev&&prev.last||0;
-    const rows=[];let tmo,fin,dt0=null,D=0;
+    const rows=[];let tmo,fin,dt0=null,D=0,fut=0;
     const done=new Promise(res=>{
       fin=()=>{clearTimeout(tmo);res()};
       const arm=()=>{clearTimeout(tmo);tmo=setTimeout(fin,12000)};
@@ -218,6 +218,7 @@ async function pull(){
         if(v.byteLength<13){fin();return}
         const raw=v.getUint32(3,true),t=raw+D;
         if(raw<1577836800||t<=last+120){send([0x35,0,0]).catch(()=>{});setTimeout(fin,300);return}
+        if(t>Math.floor(Date.now()/1000)+300){fut++;return}
         rows.push({d:name,t,c:v.getInt16(7,true)/100,h:v.getUint16(9,true)/100,b:v.getUint16(11,true)});
         if(rows.length%25===0)say(name+': '+rows.length+' data terbaca...');
       });
@@ -241,6 +242,7 @@ async function pull(){
     const l=all.length?all[all.length-1]:null;
     await putDev({...prev,name,last:l?l.t:0,n:all.length,c:l?l.c:null,h:l?l.h:null,b:l?l.b:null,sync:Date.now()});
     let m=rows.length?`${name}: ${rows.length} data baru disimpan.`:`${name}: tidak ada data baru.`;
+    if(fut)m+=` ${fut} data berwaktu masa depan diabaikan (jam alat pernah kacau).`;
     $('dTgl').value='';
     render();
     if(cfg().url&&navigator.onLine){say(m+' Mengirim ke Sheet...');try{const k=await push();m+=k?` ${k} baris terkirim ke Sheet.`:' Semua data sudah terkirim ke Sheet.';say(m,'success')}catch(e){say(m+' Gagal kirim ke Sheet ('+e.message+'). Coba lagi dari tab Ekspor.',1)}}
@@ -260,7 +262,7 @@ async function render(){
   $('allcsv').hidden=!ds.length;
   $('list').innerHTML=ds.length?ds.map(d=>{
     const old=Date.now()-d.sync>14*864e5;
-    return `<div class="summary-card${old?' old':''}"><div class="top"><div><button class="lab" data-ren="${esc(d.name)}">${esc(d.label||'Beri nama lokasi')}</button><div class="sub">${esc(d.name)}</div></div><button class="btn btn-alt sm" data-csv="${esc(d.name)}">CSV</button></div>`+
+    return `<div class="summary-card${old?' old':''}"><div class="top"><div><button class="lab" data-ren="${esc(d.name)}">${esc(d.label||'Beri nama lokasi')}</button><div class="sub">${esc(d.name)}</div></div><div style="display:flex;gap:6px"><button class="btn btn-alt sm" data-csv="${esc(d.name)}">CSV</button><button class="btn btn-alt sm" data-del="${esc(d.name)}">Hapus</button></div></div>`+
       `<div class="value">${d.c!=null?nf(d.c,1)+'°C · '+nf(d.h,0)+'% RH':'-'}</div>`+
       (d.sync?`<div class="sub">${d.n} data · terbaru ${d.last?fmt(d.last):'-'} · baterai ${d.b||'-'} mV<br><b>Diambil ${ago(d.sync)}</b></div></div>`:`<div class="sub"><b>Belum diambil.</b> Dekatkan HP ke alat ini, lalu tekan Ambil data dari alat.</div></div>`);
   }).join(''):'<div class="empty">Belum ada alat. Ambil data dari alat yang sudah di-flash, atau tekan Tambah alat untuk mendaftarkan kodenya lebih dulu.</div>';
@@ -414,6 +416,24 @@ $('addDev').onclick=async()=>{
   const l=prompt('Nama lokasi untuk '+name,'');if(l===null)return;
   await putDev({name,label:l.trim(),last:0,n:0,c:null,h:null,b:null,sync:0});render();say(name+' ditambahkan.','success');
 };
+const delRecs=async n=>rq((await st('rec','readwrite')).delete(IDBKeyRange.bound([n,0],[n,1e12])));
+async function wipe(n){
+  let dev;
+  try{dev=await navigator.bluetooth.requestDevice({filters:[{name:n}],optionalServices:[SVC]})}catch(e){if(e.name!=='NotFoundError')say('Gagal memilih alat: '+e.message,1);return}
+  try{
+    say('Menghapus data '+n+'...');
+    const srv=await dev.gatt.connect();
+    const c=await (await srv.getPrimaryService(SVC)).getCharacteristic(CHR);
+    const send=a=>{const u=Uint8Array.from(a);return c.properties.writeWithoutResponse?c.writeValueWithoutResponse(u):c.writeValue(u)};
+    await send([0x36,0x12,0x34]);await new Promise(r=>setTimeout(r,1500));
+    const now=Math.floor(Date.now()/1000)+($('wib').checked?-new Date().getTimezoneOffset()*60:0);
+    await send([0x23,...new Uint8Array(new Uint32Array([now]).buffer)]);await new Promise(r=>setTimeout(r,500));
+    try{dev.gatt.disconnect()}catch(_){}
+    await delRecs(n);const d=await getDev(n);
+    await putDev({...d,last:0,n:0,sent:0,sentF:null,c:null,h:null,b:null,sync:0});
+    say(n+': data dihapus dan jam alat disetel ulang. Ambil data lagi beberapa jam kemudian.','success');render();
+  }catch(e){say('Gagal menghapus: '+e.message,1);try{dev.gatt.disconnect()}catch(_){}}
+}
 $('go').onclick=pull;
 $('allcsv').onclick=()=>exportCsv();
 $('cfgBtn').onclick=()=>{
@@ -431,6 +451,8 @@ $('list').onclick=async e=>{
   const r=e.target.closest('[data-ren]'),c=e.target.closest('[data-csv]');
   if(r){const d=await getDev(r.dataset.ren);const v=prompt('Nama lokasi untuk '+d.name,d.label||'');if(v!==null){d.label=v.trim();await putDev(d);render()}}
   if(c)exportCsv([c.dataset.csv]);
+  const x=e.target.closest('[data-del]');
+  if(x&&confirm('Hapus semua data '+x.dataset.del+' di HP dan di memori alat?\n\nGunakan ini kalau jam alat pernah kacau. Alat harus ada di dekat HP. Data yang sudah terkirim ke Sheet tidak ikut terhapus.'))wipe(x.dataset.del);
 };
 addEventListener('online',()=>{net();checkUpd(false);if(cfg().url)push().then(n=>{if(n)say(`${n} baris terkirim ke Sheet.`,'success')}).catch(()=>{})});
 addEventListener('offline',net);
