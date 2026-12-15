@@ -79,6 +79,11 @@ button.sm{width:auto;min-height:36px;padding:6px 14px;font-size:.82rem;margin:0}
 .tw{overflow-x:auto}.tbl{width:100%;border-collapse:collapse;font-size:.8rem}
 .tbl th{text-align:left;color:var(--muted);font-weight:700;padding:6px 8px;border-bottom:1px solid var(--line);white-space:nowrap}
 .tbl td{padding:8px;border-bottom:1px solid var(--line);white-space:nowrap}.tbl tr.sel td{background:var(--leaf-wash)}
+.upd{position:fixed;left:12px;right:12px;bottom:calc(var(--nav) + 14px + env(safe-area-inset-bottom));z-index:95;max-width:520px;margin:0 auto;background:var(--leaf-deep);color:#fff;border-radius:16px;padding:12px 14px;box-shadow:var(--sh2);font-size:.85rem;font-weight:600}
+.updb{display:flex;gap:8px;margin-top:10px}
+.upd button.btn{margin:0;min-height:40px;flex:1}
+.upd .btn-go{background:#fff;color:var(--leaf-deep)}
+.upd .btn-alt{background:transparent;color:#fff;border-color:rgba(255,255,255,.5)}
 .empty{color:var(--muted);background:var(--leaf-wash);padding:16px;border-radius:var(--r);text-align:center}
 </style>
 </head>
@@ -102,7 +107,9 @@ button.sm{width:auto;min-height:36px;padding:6px 14px;font-size:.82rem;margin:0}
     <div class="fg" style="margin:8px 0 12px"><label>Jumlah alat total</label><input type="number" id="tot" min="1" max="99"></div>
     <button class="btn btn-alt" id="flashBtn">Flash alat baru</button>
     <button class="btn btn-alt" data-close>Tutup</button>
-    <div class="foot">Termometer GH v2</div>
+    <button class="btn btn-alt" id="chkUpd">Periksa update</button>
+    <div class="foot" id="verMsg"></div>
+    <div class="foot" id="ver">Termometer GH</div>
   </div>
 </div>
 
@@ -150,6 +157,8 @@ button.sm{width:auto;min-height:36px;padding:6px 14px;font-size:.82rem;margin:0}
     <button class="btn btn-alt" id="allcsv">Unduh semua CSV</button>
   </div>
 </div>
+
+<div id="upd" class="upd" hidden><div id="updTxt"></div><div class="updb"><button class="btn btn-go sm" id="updGo">Perbarui</button><button class="btn btn-alt sm" id="updNo">Nanti</button></div></div>
 
 <nav class="bottom-nav" aria-label="Navigasi utama">
   <button class="bn-item active" data-tab="tab-ambil"><span class="bn-pill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m0 0-4-4m4 4 4-4M4 21h16"/></svg></span>Ambil</button>
@@ -423,11 +432,39 @@ $('list').onclick=async e=>{
   if(r){const d=await getDev(r.dataset.ren);const v=prompt('Nama lokasi untuk '+d.name,d.label||'');if(v!==null){d.label=v.trim();await putDev(d);render()}}
   if(c)exportCsv([c.dataset.csv]);
 };
-addEventListener('online',()=>{net();if(cfg().url)push().then(n=>{if(n)say(`${n} baris terkirim ke Sheet.`,'success')}).catch(()=>{})});
+addEventListener('online',()=>{net();checkUpd(false);if(cfg().url)push().then(n=>{if(n)say(`${n} baris terkirim ke Sheet.`,'success')}).catch(()=>{})});
 addEventListener('offline',net);
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
 if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
-net();render();
+/* update aplikasi (version.json) */
+const VK='tg_ver';let remoteV=null;
+function showUpd(v){$('updTxt').textContent='🆕 Versi '+v.version+' tersedia'+(v.notes?'. '+v.notes:'');$('upd').hidden=false}
+async function checkUpd(manual){
+  if(!navigator.onLine){if(manual)$('verMsg').textContent='Tidak ada internet.';return}
+  try{
+    const r=await fetch('version.json?t='+Date.now(),{cache:'no-store'});if(!r.ok)throw new Error('x');
+    const v=await r.json();remoteV=v;
+    let cur=localStorage.getItem(VK);if(!cur){localStorage.setItem(VK,v.version);cur=v.version}
+    $('ver').textContent='Termometer GH v'+cur+(v.released?' · '+v.released:'');
+    if(cur===v.version){if(manual)$('verMsg').textContent='Sudah versi terbaru.';return}
+    if(manual){$('verMsg').textContent='Versi '+v.version+' tersedia.'}
+    if(manual||sessionStorage.getItem('tg_skip')!==v.version)showUpd(v);
+  }catch(e){if(manual)$('verMsg').textContent='Gagal memeriksa update.'}
+}
+async function doUpdate(){
+  if(!navigator.onLine){$('updTxt').textContent='Butuh internet untuk memperbarui. Coba lagi nanti.';return}
+  $('updGo').disabled=true;$('updTxt').textContent='Memperbarui aplikasi...';
+  localStorage.setItem(VK,remoteV.version);
+  try{const rs=await navigator.serviceWorker.getRegistrations();await Promise.all(rs.map(r=>r.unregister()))}catch(_){}
+  try{const ks=await caches.keys();await Promise.all(ks.map(k=>caches.delete(k)))}catch(_){}
+  location.replace(location.pathname+'?v='+Date.now());
+}
+$('updGo').onclick=doUpdate;
+$('updNo').onclick=()=>{if(remoteV)sessionStorage.setItem('tg_skip',remoteV.version);$('upd').hidden=true};
+$('chkUpd').onclick=()=>checkUpd(true);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')checkUpd(false)});
+setInterval(()=>checkUpd(false),30*60*1000);
+net();render();checkUpd(false);
 </script>
 </body>
 </html>
