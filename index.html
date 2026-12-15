@@ -98,6 +98,7 @@ button.sm{width:auto;min-height:36px;padding:6px 14px;font-size:.82rem;margin:0}
     <div class="connection-status online" id="net">Online</div>
     <label class="opt"><input type="checkbox" id="sync" checked> Samakan jam alat dengan HP saat mengambil data</label>
     <label class="opt"><input type="checkbox" id="all"> Tampilkan semua perangkat Bluetooth</label>
+    <label class="opt"><input type="checkbox" id="wib" checked> Layar alat menampilkan jam lokal (WIB)</label>
     <div class="fg" style="margin:8px 0 12px"><label>Jumlah alat total</label><input type="number" id="tot" min="1" max="99"></div>
     <button class="btn btn-alt" id="flashBtn">Flash alat baru</button>
     <button class="btn btn-alt" data-close>Tutup</button>
@@ -195,25 +196,34 @@ async function pull(){
     const send=a=>{const u=Uint8Array.from(a);return c.properties.writeWithoutResponse?c.writeValueWithoutResponse(u):c.writeValue(u)};
     const prev=await getDev(name);
     const last=prev&&prev.last||0;
-    const rows=[];let tmo,fin;
+    const rows=[];let tmo,fin,dt0=null,D=0;
     const done=new Promise(res=>{
       fin=()=>{clearTimeout(tmo);res()};
       const arm=()=>{clearTimeout(tmo);tmo=setTimeout(fin,12000)};
       arm();
       c.addEventListener('characteristicvaluechanged',e=>{
         const v=e.target.value;
+        if(v.getUint8(0)===0x23){if(dt0===null&&v.byteLength>=5)dt0=v.getUint32(1,true);return}
         if(v.getUint8(0)!==0x35)return;
         arm();
         if(v.byteLength<13){fin();return}
-        const t=v.getUint32(3,true);
-        if(t<1577836800||t<=last){send([0x35,0,0]).catch(()=>{});setTimeout(fin,300);return}
+        const raw=v.getUint32(3,true),t=raw+D;
+        if(raw<1577836800||t<=last+120){send([0x35,0,0]).catch(()=>{});setTimeout(fin,300);return}
         rows.push({d:name,t,c:v.getInt16(7,true)/100,h:v.getUint16(9,true)/100,b:v.getUint16(11,true)});
         if(rows.length%25===0)say(name+': '+rows.length+' data terbaca...');
       });
     });
     await c.startNotifications();
-    if($('sync').checked){await send([0x23,...new Uint8Array(new Uint32Array([Math.floor(Date.now()/1000)]).buffer)]);await new Promise(r=>setTimeout(r,400))}
-    say(name+': membaca memori...');
+    await send([0x23]);
+    for(let i=0;i<20&&dt0===null;i++)await new Promise(r=>setTimeout(r,150));
+    let note='';
+    if(dt0!==null){
+      D=Math.floor(Date.now()/1000)-dt0;
+      const exp=$('wib').checked?new Date().getTimezoneOffset()*60:0;
+      if(Math.abs(D-exp)<120)D=exp;else note=` Jam alat melenceng ${Math.round((D-exp)/60)} menit, waktu data dikoreksi otomatis.`;
+    }else note=' Jam alat tidak terbaca, waktu data dipakai apa adanya.';
+    if($('sync').checked){const now=Math.floor(Date.now()/1000)+($('wib').checked?-new Date().getTimezoneOffset()*60:0);await send([0x23,...new Uint8Array(new Uint32Array([now]).buffer)]);await new Promise(r=>setTimeout(r,400))}
+    say(name+': membaca memori...'+note);
     await send([0x35,0xff,0xff]);
     await done;
     try{dev.gatt.disconnect()}catch(_){}
