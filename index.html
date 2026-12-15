@@ -64,6 +64,7 @@ button.sm{width:auto;min-height:36px;padding:6px 14px;font-size:.82rem;margin:0}
 .summary-card .sub{font-size:.75rem;color:var(--muted);margin-top:4px}
 .summary-card.old .sub b{color:var(--berry)}
 .top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;margin-bottom:8px}
+.pill{display:inline-block;font-size:.7rem;font-weight:700;padding:2px 8px;border-radius:99px;margin-right:4px}.pill.on{background:var(--ok-soft);color:#166534}.pill.off{background:var(--line);color:var(--muted)}.pill.kn{background:var(--blue-soft);color:var(--blue)}
 .lab{font-weight:800;font-size:1rem;background:none;border:0;padding:0;text-align:left;color:var(--ink);cursor:pointer}
 .filter-bar{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;background:var(--surface);padding:14px;border-radius:16px;box-shadow:var(--sh1);margin-bottom:12px}
 .fg{display:flex;flex-direction:column;gap:4px}.fg label{font-size:.72rem;font-weight:700;color:var(--muted)}
@@ -191,16 +192,30 @@ const dot=c=>{$('dot').className='auth-status '+c};
 function net(){const o=navigator.onLine;dot(o?'ok':'error');$('net').textContent=o?'Online':'Offline';$('net').className='connection-status '+(o?'online':'offline')}
 
 /* ambil data dari satu alat */
-async function pull(){
+const known=new Map(),live=new Set();let busy=false;
+async function loadKnown(){
+  if(!navigator.bluetooth||!navigator.bluetooth.getDevices)return;
+  try{
+    const l=await navigator.bluetooth.getDevices(),ds=await allDev();
+    for(const v of l){const h=ds.find(x=>x.id===v.id||x.name===(v.name||'alat-'+v.id.slice(0,6)));if(h)known.set(h.name,v)}
+    render();
+  }catch(_){}
+}
+async function pull(devArg){
+  if(busy)return;
   if(!navigator.bluetooth){say('Browser ini tidak mendukung Bluetooth web. Buka di Chrome Android.',1);return}
   const opts=$('all').checked?{acceptAllDevices:true,optionalServices:[SVC]}:{filters:[{namePrefix:'BTE'},{namePrefix:'ATC'},{namePrefix:'MJWSD'}],optionalServices:[SVC]};
-  let dev;
-  try{dev=await navigator.bluetooth.requestDevice(opts)}catch(e){say(e.name==='NotFoundError'?'':'Gagal memilih alat: '+e.message,e.name!=='NotFoundError'?1:0);return}
-  $('go').disabled=true;
-  const name=dev.name||('alat-'+dev.id.slice(0,6));
+  let dev=devArg&&devArg.gatt?devArg:null;
+  if(!dev){try{dev=await navigator.bluetooth.requestDevice(opts)}catch(e){say(e.name==='NotFoundError'?'':'Gagal memilih alat: '+e.message,e.name!=='NotFoundError'?1:0);return}}
+  busy=true;$('go').disabled=true;
+  const ds0=await allDev(),fb='alat-'+dev.id.slice(0,6),hit=ds0.find(x=>x.id===dev.id)||ds0.find(x=>x.name===(dev.name||fb));
+  const name=hit?hit.name:(dev.name||fb);
+  known.set(name,dev);
+  if(!dev._w){dev._w=1;dev.addEventListener('gattserverdisconnected',()=>{live.delete(name);render()})}
   try{
-    say('Menyambung ke '+name+'...');
+    say('Menyambung ke '+(hit&&hit.label?hit.label+' ('+name+')':name)+'...');
     const srv=await dev.gatt.connect();
+    live.add(name);render();
     const c=await (await srv.getPrimaryService(SVC)).getCharacteristic(CHR);
     const send=a=>{const u=Uint8Array.from(a);return c.properties.writeWithoutResponse?c.writeValueWithoutResponse(u):c.writeValue(u)};
     const prev=await getDev(name);
@@ -240,7 +255,7 @@ async function pull(){
     if(rows.length)await putRecs(rows);
     const all=await recs(name);
     const l=all.length?all[all.length-1]:null;
-    await putDev({...prev,name,last:l?l.t:0,n:all.length,c:l?l.c:null,h:l?l.h:null,b:l?l.b:null,sync:Date.now()});
+    await putDev({...prev,name,id:dev.id,last:l?l.t:0,n:all.length,c:l?l.c:null,h:l?l.h:null,b:l?l.b:null,sync:Date.now()});
     let m=rows.length?`${name}: ${rows.length} data baru disimpan.`:`${name}: tidak ada data baru.`;
     if(fut)m+=` ${fut} data berwaktu masa depan diabaikan (jam alat pernah kacau).`;
     $('dTgl').value='';
@@ -251,7 +266,7 @@ async function pull(){
     say('Gagal: '+e.message+'. Dekatkan HP ke alat, lalu coba lagi.',1);
     try{dev.gatt.disconnect()}catch(_){}
   }
-  $('go').disabled=false;
+  live.delete(name);busy=false;$('go').disabled=false;render();
 }
 
 /* daftar alat */
@@ -262,8 +277,9 @@ async function render(){
   $('allcsv').hidden=!ds.length;
   $('list').innerHTML=ds.length?ds.map(d=>{
     const old=Date.now()-d.sync>14*864e5;
-    return `<div class="summary-card${old?' old':''}"><div class="top"><div><button class="lab" data-ren="${esc(d.name)}">${esc(d.label||'Beri nama lokasi')}</button><div class="sub">${esc(d.name)}</div></div><div style="display:flex;gap:6px"><button class="btn btn-alt sm" data-csv="${esc(d.name)}">CSV</button><button class="btn btn-alt sm" data-del="${esc(d.name)}">Hapus</button></div></div>`+
+    return `<div class="summary-card${old?' old':''}"><div class="top"><div><button class="lab" data-ren="${esc(d.name)}">${esc(d.label||'Beri nama lokasi')}</button><div class="sub">${esc(d.name)}</div><div style="margin-top:6px">${live.has(d.name)?'<span class="pill on">● Tersambung</span>':'<span class="pill off">● Terputus</span>'+(known.has(d.name)?'<span class="pill kn">Alat dikenal</span>':'')}</div></div><div style="display:flex;gap:6px"><button class="btn btn-alt sm" data-csv="${esc(d.name)}">CSV</button><button class="btn btn-alt sm" data-del="${esc(d.name)}">Hapus</button></div></div>`+
       `<div class="value">${d.c!=null?nf(d.c,1)+'°C · '+nf(d.h,0)+'% RH':'-'}</div>`+
+      `<button class="btn btn-alt sm" style="margin:10px 0 0;width:100%" data-pull="${esc(d.name)}"${live.has(d.name)?' disabled':''}>${live.has(d.name)?'Sedang mengambil data...':(known.has(d.name)?'Sambungkan & ambil data':'Cari alat & ambil data')}</button>`+
       (d.sync?`<div class="sub">${d.n} data · terbaru ${d.last?fmt(d.last):'-'} · baterai ${d.b||'-'} mV<br><b>Diambil ${ago(d.sync)}</b></div></div>`:`<div class="sub"><b>Belum diambil.</b> Dekatkan HP ke alat ini, lalu tekan Ambil data dari alat.</div></div>`);
   }).join(''):'<div class="empty">Belum ada alat. Ambil data dari alat yang sudah di-flash, atau tekan Tambah alat untuk mendaftarkan kodenya lebih dulu.</div>';
   updQ();
@@ -418,8 +434,8 @@ $('addDev').onclick=async()=>{
 };
 const delRecs=async n=>rq((await st('rec','readwrite')).delete(IDBKeyRange.bound([n,0],[n,1e12])));
 async function wipe(n){
-  let dev;
-  try{dev=await navigator.bluetooth.requestDevice({filters:[{name:n}],optionalServices:[SVC]})}catch(e){if(e.name!=='NotFoundError')say('Gagal memilih alat: '+e.message,1);return}
+  let dev=known.get(n);
+  if(!dev)try{dev=await navigator.bluetooth.requestDevice({filters:[{name:n}],optionalServices:[SVC]})}catch(e){if(e.name!=='NotFoundError')say('Gagal memilih alat: '+e.message,1);return}
   try{
     say('Menghapus data '+n+'...');
     const srv=await dev.gatt.connect();
@@ -434,7 +450,7 @@ async function wipe(n){
     say(n+': data dihapus dan jam alat disetel ulang. Ambil data lagi beberapa jam kemudian.','success');render();
   }catch(e){say('Gagal menghapus: '+e.message,1);try{dev.gatt.disconnect()}catch(_){}}
 }
-$('go').onclick=pull;
+$('go').onclick=()=>pull();
 $('allcsv').onclick=()=>exportCsv();
 $('cfgBtn').onclick=()=>{
   const c=cfg();
@@ -451,11 +467,14 @@ $('list').onclick=async e=>{
   const r=e.target.closest('[data-ren]'),c=e.target.closest('[data-csv]');
   if(r){const d=await getDev(r.dataset.ren);const v=prompt('Nama lokasi untuk '+d.name,d.label||'');if(v!==null){d.label=v.trim();await putDev(d);render()}}
   if(c)exportCsv([c.dataset.csv]);
+  const pb=e.target.closest('[data-pull]');
+  if(pb){const k=known.get(pb.dataset.pull);if(!k)say('Pilih alat ini dari daftar Bluetooth (sekali saja, selama halaman tidak dimuat ulang).');pull(k)}
   const x=e.target.closest('[data-del]');
   if(x&&confirm('Hapus semua data '+x.dataset.del+' di HP dan di memori alat?\n\nGunakan ini kalau jam alat pernah kacau. Alat harus ada di dekat HP. Data yang sudah terkirim ke Sheet tidak ikut terhapus.'))wipe(x.dataset.del);
 };
 addEventListener('online',()=>{net();checkUpd(false);if(cfg().url)push().then(n=>{if(n)say(`${n} baris terkirim ke Sheet.`,'success')}).catch(()=>{})});
 addEventListener('offline',net);
+loadKnown();
 if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();
 if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 /* update aplikasi (version.json) */
