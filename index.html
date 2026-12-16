@@ -201,7 +201,14 @@ const dot=c=>{$('dot').className='auth-status '+c};
 function net(){const o=navigator.onLine;dot(o?'ok':'error');$('net').textContent=o?'Online':'Offline';$('net').className='connection-status '+(o?'online':'offline')}
 
 /* ambil data dari satu alat */
-const known=new Map(),live=new Set();let busy=false;
+const known=new Map(),live=new Set(),liveVal=new Map(),syncing=new Set();let busy=false;
+const liveTxt=l=>nf(l.c,1)+'°C · '+nf(l.h,0)+'% RH';
+function updLive(n){
+  const l=liveVal.get(n);
+  for(const e of document.querySelectorAll('[data-val]'))if(e.dataset.val===n&&l)e.textContent=liveTxt(l);
+  for(const e of document.querySelectorAll('[data-lvs]'))if(e.dataset.lvs===n)e.textContent=l?`Langsung dari alat · ${l.b} mV · ${Math.max(0,Math.round((Date.now()-l.t)/1000))} detik lalu`:'Menunggu data langsung dari alat...';
+}
+setInterval(()=>{for(const n of live)updLive(n)},3000);
 async function mergeDev(a,b){
   const A=await getDev(a),B=await getDev(b);if(!A||!B||a===b)return;
   const rs=await recs(a);if(rs.length)await putRecs(rs.map(r=>({...r,d:b})));
@@ -219,7 +226,7 @@ async function loadKnown(){
   }catch(_){}
 }
 async function pull(devArg){
-  if(busy)return;
+  if(busy){say('Tunggu pengambilan data yang sedang berjalan selesai dulu.');return}
   if(!navigator.bluetooth){say('Browser ini tidak mendukung Bluetooth web. Buka di Chrome Android.',1);return}
   const opts=$('all').checked?{acceptAllDevices:true,optionalServices:[SVC]}:{filters:[{namePrefix:'BTE'},{namePrefix:'ATC'},{namePrefix:'MJWSD'}],optionalServices:[SVC]};
   let dev=devArg&&devArg.gatt?devArg:null;
@@ -237,21 +244,21 @@ async function pull(devArg){
   }
   const hit=ds0.find(x=>x.name===name);
   known.set(name,dev);
-  if(!dev._w){dev._w=1;dev.addEventListener('gattserverdisconnected',()=>{live.delete(name);render()})}
+  if(!dev._w){dev._w=1;dev.addEventListener('gattserverdisconnected',()=>{live.delete(name);liveVal.delete(name);syncing.delete(name);render()})}
   try{
     say('Menyambung ke '+(hit&&hit.label?hit.label+' ('+name+')':name)+'...');
     const srv=await dev.gatt.connect();
-    live.add(name);render();
+    live.add(name);syncing.add(name);render();
     const c=await (await srv.getPrimaryService(SVC)).getCharacteristic(CHR);
     const send=a=>{const u=Uint8Array.from(a);return c.properties.writeWithoutResponse?c.writeValueWithoutResponse(u):c.writeValue(u)};
     const prev=await getDev(name);
     const last=prev&&prev.last||0;
-    const rows=[];let tmo,fin,dt0=null,D=0,fut=0;
+    const rows=[];let tmo,fin,dt0=null,D=0,fut=0,hist;
     const done=new Promise(res=>{
       fin=()=>{clearTimeout(tmo);res()};
       const arm=()=>{clearTimeout(tmo);tmo=setTimeout(fin,12000)};
       arm();
-      c.addEventListener('characteristicvaluechanged',e=>{
+      hist=e=>{
         const v=e.target.value;
         if(v.getUint8(0)===0x23){if(dt0===null&&v.byteLength>=5)dt0=v.getUint32(1,true);return}
         if(v.getUint8(0)!==0x35)return;
@@ -262,8 +269,10 @@ async function pull(devArg){
         if(t>Math.floor(Date.now()/1000)+300){fut++;return}
         rows.push({d:name,t,c:v.getInt16(7,true)/100,h:v.getUint16(9,true)/100,b:v.getUint16(11,true)});
         if(rows.length%25===0)say(name+': '+rows.length+' data terbaca...');
-      });
+      };
+      c.addEventListener('characteristicvaluechanged',hist);
     });
+    if(!c._lv){c._lv=1;c.addEventListener('characteristicvaluechanged',e=>{const v=e.target.value;if(v.byteLength>=7&&v.getUint8(0)===0x33){liveVal.set(name,{c:v.getInt16(3,true)/100,h:v.getUint16(5,true)/100,b:v.getUint16(1,true),t:Date.now()});updLive(name)}})}
     await c.startNotifications();
     for(let k=0;k<3&&dt0===null;k++){await send([0x23]);for(let i=0;i<20&&dt0===null;i++)await new Promise(r=>setTimeout(r,150))}
     let note='';
@@ -276,12 +285,13 @@ async function pull(devArg){
     say(name+': membaca memori...'+note);
     await send([0x35,0xff,0xff]);
     await done;
-    try{dev.gatt.disconnect()}catch(_){}
+    c.removeEventListener('characteristicvaluechanged',hist);
     if(rows.length)await putRecs(rows);
     const all=await recs(name);
     const l=all.length?all[all.length-1]:null;
     await putDev({...prev,name,id:dev.id,last:l?l.t:0,n:all.length,c:l?l.c:null,h:l?l.h:null,b:l?l.b:null,sync:Date.now()});
     let m=rows.length?`${name}: ${rows.length} data baru disimpan.`:`${name}: tidak ada data baru.`;
+    m+=' Alat tetap tersambung.';
     if(fut)m+=` ${fut} data berwaktu masa depan diabaikan (jam alat pernah kacau).`;
     $('dTgl').value='';
     render();
@@ -291,7 +301,7 @@ async function pull(devArg){
     say('Gagal: '+e.message+'. Dekatkan HP ke alat, lalu coba lagi.',1);
     try{dev.gatt.disconnect()}catch(_){}
   }
-  live.delete(name);busy=false;$('go').disabled=false;render();
+  syncing.delete(name);if(!dev.gatt.connected)live.delete(name);busy=false;$('go').disabled=false;render();
 }
 
 /* daftar alat */
@@ -301,10 +311,10 @@ async function render(){
   const tot=+localStorage.getItem('tot')||10;$('cnt').textContent=ds.length?`${ds.filter(d=>d.sync).length} dari ${tot} alat sudah diambil`:'Alat';
   $('allcsv').hidden=!ds.length;
   $('list').innerHTML=ds.length?ds.map(d=>{
-    const old=Date.now()-d.sync>14*864e5;
+    const old=Date.now()-d.sync>14*864e5,lv=live.has(d.name)?liveVal.get(d.name):null;
     return `<div class="summary-card${old?' old':''}"><div class="top"><div><button class="lab" data-ren="${esc(d.name)}">${esc(d.label||'Beri nama lokasi')}</button><div class="sub">${esc(d.name)}</div><div style="margin-top:6px">${live.has(d.name)?'<span class="pill on">● Tersambung</span>':'<span class="pill off">● Terputus</span>'+(known.has(d.name)?'<span class="pill kn">Alat dikenal</span>':'')}</div></div><div style="display:flex;gap:6px">${/^alat-/.test(d.name)&&ds.length>1?`<button class="btn btn-alt sm" data-merge="${esc(d.name)}">Gabung</button>`:''}<button class="btn btn-alt sm" data-csv="${esc(d.name)}">CSV</button><button class="btn btn-alt sm" data-del="${esc(d.name)}">Hapus</button></div></div>`+
-      `<div class="value">${d.c!=null?nf(d.c,1)+'°C · '+nf(d.h,0)+'% RH':'-'}</div>`+
-      `<button class="btn btn-alt sm" style="margin:10px 0 0;width:100%" data-pull="${esc(d.name)}"${live.has(d.name)?' disabled':''}>${live.has(d.name)?'Sedang mengambil data...':(known.has(d.name)?'Sambungkan & ambil data':'Cari alat & ambil data')}</button>`+
+      `<div class="value" data-val="${esc(d.name)}">${lv?liveTxt(lv):d.c!=null?nf(d.c,1)+'°C · '+nf(d.h,0)+'% RH':'-'}</div>`+(live.has(d.name)?`<div class="sub" data-lvs="${esc(d.name)}">${lv?'Langsung dari alat · '+lv.b+' mV · '+Math.max(0,Math.round((Date.now()-lv.t)/1000))+' detik lalu':'Menunggu data langsung dari alat...'}</div>`:'')+
+      (live.has(d.name)&&!syncing.has(d.name)?`<div style="display:flex;gap:8px;margin-top:10px"><button class="btn btn-alt sm" style="flex:1;margin:0" data-pull="${esc(d.name)}">Ambil data</button><button class="btn btn-alt sm" style="flex:1;margin:0" data-dc="${esc(d.name)}">Putuskan</button></div>`:`<button class="btn btn-alt sm" style="margin:10px 0 0;width:100%" data-pull="${esc(d.name)}"${syncing.has(d.name)?' disabled':''}>${syncing.has(d.name)?'Sedang mengambil data...':(known.has(d.name)?'Sambungkan & ambil data':'Cari alat & ambil data')}</button>`)+
       (d.sync?`<div class="sub">${d.n} data · terbaru ${d.last?fmt(d.last):'-'} · baterai ${d.b||'-'} mV<br><b>Diambil ${ago(d.sync)}</b></div></div>`:`<div class="sub"><b>Belum diambil.</b> Dekatkan HP ke alat ini, lalu tekan Ambil data dari alat.</div></div>`);
   }).join(''):'<div class="empty">Belum ada alat. Ambil data dari alat yang sudah di-flash, atau tekan Tambah alat untuk mendaftarkan kodenya lebih dulu.</div>';
   renderX(ds);updQ();
@@ -524,6 +534,8 @@ $('list').onclick=async e=>{
     const t=os[(parseInt(v,10)||0)-1];
     if(t){await mergeDev(a,t.name);say(a+' digabung ke '+t.name+'.','success');render()}
   }
+  const dc=e.target.closest('[data-dc]');
+  if(dc){const k=known.get(dc.dataset.dc);try{k&&k.gatt.disconnect()}catch(_){}}
   const pb=e.target.closest('[data-pull]');
   if(pb){const k=known.get(pb.dataset.pull);if(!k)say('Pilih alat ini dari daftar Bluetooth (sekali saja, selama halaman tidak dimuat ulang).');pull(k)}
   const x=e.target.closest('[data-del]');
