@@ -154,8 +154,17 @@ button.sm{width:auto;min-height:36px;padding:6px 14px;font-size:.82rem;margin:0}
       <div class="fg" id="fr1"><label>Dari jam</label><input id="fa" type="number" min="0" max="23"></div>
       <div class="fg" id="fr2"><label>Sampai jam</label><input id="fb" type="number" min="0" max="23"></div>
     </div>
-    <p class="hint">Filter berlaku untuk CSV dan Sheet. Data lengkap tetap tersimpan di HP dan dipakai dashboard.</p>
-    <button class="btn btn-alt" id="allcsv">Unduh semua CSV</button>
+    <p class="hint">Filter jam berlaku untuk CSV dan Sheet.</p>
+    <div class="sec"><h2>Alat dan periode</h2></div>
+    <div class="filter-bar">
+      <div class="fg" style="grid-column:1/-1"><label>Alat</label><div id="xdev"></div></div>
+      <div class="fg" style="grid-column:1/-1"><label>Periode</label><select id="xp"><option value="all">Semua tanggal</option><option value="7">7 hari terakhir (mingguan)</option><option value="30">30 hari terakhir (bulanan)</option><option value="tm">Bulan ini</option><option value="lm">Bulan lalu</option><option value="r">Rentang tanggal</option></select></div>
+      <div class="fg" id="xr1"><label>Dari tanggal</label><input type="date" id="xa"></div>
+      <div class="fg" id="xr2"><label>Sampai tanggal</label><input type="date" id="xb"></div>
+    </div>
+    <p class="hint" id="xinfo"></p>
+    <p class="hint">Pilihan alat dan periode berlaku untuk unduhan CSV dan untuk kirim ke Sheet (jam mengikuti pilihan di atas). Tombol CSV di tiap kartu alat mengikuti periode ini. Data lengkap tetap tersimpan di HP.</p>
+    <button class="btn btn-alt" id="allcsv">Unduh CSV</button>
   </div>
 </div>
 
@@ -193,6 +202,14 @@ function net(){const o=navigator.onLine;dot(o?'ok':'error');$('net').textContent
 
 /* ambil data dari satu alat */
 const known=new Map(),live=new Set();let busy=false;
+async function mergeDev(a,b){
+  const A=await getDev(a),B=await getDev(b);if(!A||!B||a===b)return;
+  const rs=await recs(a);if(rs.length)await putRecs(rs.map(r=>({...r,d:b})));
+  await delRecs(a);await rq((await st('dev','readwrite')).delete(a));
+  if(known.has(a)){if(!known.has(b))known.set(b,known.get(a));known.delete(a)}
+  const all=await recs(b);
+  await putDev({...B,label:B.label||A.label,id:B.id||A.id,n:all.length});
+}
 async function loadKnown(){
   if(!navigator.bluetooth||!navigator.bluetooth.getDevices)return;
   try{
@@ -208,8 +225,17 @@ async function pull(devArg){
   let dev=devArg&&devArg.gatt?devArg:null;
   if(!dev){try{dev=await navigator.bluetooth.requestDevice(opts)}catch(e){say(e.name==='NotFoundError'?'':'Gagal memilih alat: '+e.message,e.name!=='NotFoundError'?1:0);return}}
   busy=true;$('go').disabled=true;
-  const ds0=await allDev(),fb='alat-'+dev.id.slice(0,6),hit=ds0.find(x=>x.id===dev.id)||ds0.find(x=>x.name===(dev.name||fb));
-  const name=hit?hit.name:(dev.name||fb);
+  const ds0=await allDev(),fb='alat-'+dev.id.slice(0,6);
+  const legacy=ds0.find(x=>x.name===fb||(x.id===dev.id&&x.name!==dev.name&&/^alat-/.test(x.name)));
+  let name;
+  if(dev.name&&legacy&&legacy.name!==dev.name){
+    if(!ds0.find(x=>x.name===dev.name))await putDev({name:dev.name,label:legacy.label||'',last:0,n:0,c:null,h:null,b:null,sync:0});
+    await mergeDev(legacy.name,dev.name);name=dev.name;
+  }else{
+    const h0=ds0.find(x=>x.id===dev.id)||ds0.find(x=>x.name===dev.name)||legacy;
+    name=h0?h0.name:(dev.name||fb);
+  }
+  const hit=ds0.find(x=>x.name===name);
   known.set(name,dev);
   if(!dev._w){dev._w=1;dev.addEventListener('gattserverdisconnected',()=>{live.delete(name);render()})}
   try{
@@ -239,14 +265,13 @@ async function pull(devArg){
       });
     });
     await c.startNotifications();
-    await send([0x23]);
-    for(let i=0;i<20&&dt0===null;i++)await new Promise(r=>setTimeout(r,150));
+    for(let k=0;k<3&&dt0===null;k++){await send([0x23]);for(let i=0;i<20&&dt0===null;i++)await new Promise(r=>setTimeout(r,150))}
     let note='';
     if(dt0!==null){
       D=Math.floor(Date.now()/1000)-dt0;
       const exp=$('wib').checked?new Date().getTimezoneOffset()*60:0;
       if(Math.abs(D-exp)<120)D=exp;else note=` Jam alat melenceng ${Math.round((D-exp)/60)} menit, waktu data dikoreksi otomatis.`;
-    }else note=' Jam alat tidak terbaca, waktu data dipakai apa adanya.';
+    }else{D=$('wib').checked?new Date().getTimezoneOffset()*60:0;note=' Jam alat tidak terbaca, dianggap sama dengan jam HP.'}
     if($('sync').checked){const now=Math.floor(Date.now()/1000)+($('wib').checked?-new Date().getTimezoneOffset()*60:0);await send([0x23,...new Uint8Array(new Uint32Array([now]).buffer)]);await new Promise(r=>setTimeout(r,400))}
     say(name+': membaca memori...'+note);
     await send([0x35,0xff,0xff]);
@@ -277,31 +302,60 @@ async function render(){
   $('allcsv').hidden=!ds.length;
   $('list').innerHTML=ds.length?ds.map(d=>{
     const old=Date.now()-d.sync>14*864e5;
-    return `<div class="summary-card${old?' old':''}"><div class="top"><div><button class="lab" data-ren="${esc(d.name)}">${esc(d.label||'Beri nama lokasi')}</button><div class="sub">${esc(d.name)}</div><div style="margin-top:6px">${live.has(d.name)?'<span class="pill on">● Tersambung</span>':'<span class="pill off">● Terputus</span>'+(known.has(d.name)?'<span class="pill kn">Alat dikenal</span>':'')}</div></div><div style="display:flex;gap:6px"><button class="btn btn-alt sm" data-csv="${esc(d.name)}">CSV</button><button class="btn btn-alt sm" data-del="${esc(d.name)}">Hapus</button></div></div>`+
+    return `<div class="summary-card${old?' old':''}"><div class="top"><div><button class="lab" data-ren="${esc(d.name)}">${esc(d.label||'Beri nama lokasi')}</button><div class="sub">${esc(d.name)}</div><div style="margin-top:6px">${live.has(d.name)?'<span class="pill on">● Tersambung</span>':'<span class="pill off">● Terputus</span>'+(known.has(d.name)?'<span class="pill kn">Alat dikenal</span>':'')}</div></div><div style="display:flex;gap:6px">${/^alat-/.test(d.name)&&ds.length>1?`<button class="btn btn-alt sm" data-merge="${esc(d.name)}">Gabung</button>`:''}<button class="btn btn-alt sm" data-csv="${esc(d.name)}">CSV</button><button class="btn btn-alt sm" data-del="${esc(d.name)}">Hapus</button></div></div>`+
       `<div class="value">${d.c!=null?nf(d.c,1)+'°C · '+nf(d.h,0)+'% RH':'-'}</div>`+
       `<button class="btn btn-alt sm" style="margin:10px 0 0;width:100%" data-pull="${esc(d.name)}"${live.has(d.name)?' disabled':''}>${live.has(d.name)?'Sedang mengambil data...':(known.has(d.name)?'Sambungkan & ambil data':'Cari alat & ambil data')}</button>`+
       (d.sync?`<div class="sub">${d.n} data · terbaru ${d.last?fmt(d.last):'-'} · baterai ${d.b||'-'} mV<br><b>Diambil ${ago(d.sync)}</b></div></div>`:`<div class="sub"><b>Belum diambil.</b> Dekatkan HP ke alat ini, lalu tekan Ambil data dari alat.</div></div>`);
   }).join(''):'<div class="empty">Belum ada alat. Ambil data dari alat yang sudah di-flash, atau tekan Tambah alat untuk mendaftarkan kodenya lebih dulu.</div>';
-  updQ();
+  renderX(ds);updQ();
 }
 
 /* CSV */
-async function exportCsv(names){
-  const ds=await allDev();const lines=['lokasi,perangkat,waktu,epoch,suhu_c,rh_persen,baterai_mv'];
-  for(const d of ds){
-    if(names&&!names.includes(d.name))continue;
-    for(const r of pick(await recs(d.name)))lines.push([JSON.stringify(d.label||''),d.name,fmt(r.t),r.t,r.c,r.h,r.b].join(','));
+const xoff=new Set();
+function xRange(){
+  const p=$('xp').value,n=new Date(),y=n.getFullYear(),m=n.getMonth(),d=n.getDate(),sec=x=>Math.floor(x.getTime()/1000);
+  if(p==='7'||p==='30')return[sec(new Date(y,m,d-(+p-1))),sec(new Date(y,m,d+1))-1];
+  if(p==='tm')return[sec(new Date(y,m,1)),sec(new Date(y,m+1,1))-1];
+  if(p==='lm')return[sec(new Date(y,m-1,1)),sec(new Date(y,m,1))-1];
+  if(p==='r'){
+    const a=$('xa').value,b=$('xb').value;
+    return[a?sec(new Date(a+'T00:00:00')):0,b?sec(new Date(b+'T00:00:00'))+86399:1e12];
   }
-  if(lines.length<2){say('Belum ada data untuk diunduh.',1);return}
-  const a=document.createElement('a');const n=new Date();
+  return[0,1e12];
+}
+async function xRows(names){
+  const ds=await allDev(),R=xRange(),out=[];
+  for(const d of ds){
+    if(names?!names.includes(d.name):xoff.has(d.name))continue;
+    for(const r of pick(await recs(d.name)))if(r.t>=R[0]&&r.t<=R[1])out.push([d,r]);
+  }
+  return out;
+}
+function renderX(ds){
+  $('xdev').innerHTML=ds.length?ds.map(d=>`<label class="opt"><input type="checkbox" data-xd="${esc(d.name)}"${xoff.has(d.name)?'':' checked'}> ${esc(d.label?d.label+' ('+d.name+')':d.name)}</label>`).join(''):'<div class="hint">Belum ada alat.</div>';
+  updX();
+}
+async function updX(){
+  localStorage.setItem('xsel',JSON.stringify({p:$('xp').value,a:$('xa').value,b:$('xb').value,off:[...xoff]}));updQ();
+  const rows=await xRows(),k=new Set(rows.map(x=>x[0].name)).size;
+  $('xinfo').textContent=rows.length?`${rows.length} baris dari ${k} alat akan diunduh.`:'Tidak ada data pada pilihan ini.';
+}
+async function exportCsv(names){
+  const rows=await xRows(names),lines=['lokasi,perangkat,waktu,epoch,suhu_c,rh_persen,baterai_mv'];
+  for(const[d,r]of rows)lines.push([JSON.stringify(d.label||''),d.name,fmt(r.t),r.t,r.c,r.h,r.b].join(','));
+  if(lines.length<2){say('Tidak ada data pada pilihan ini.',1);return}
+  const ts=rows.map(x=>x[1].t),a=document.createElement('a');
   a.href=URL.createObjectURL(new Blob(['\ufeff'+lines.join('\n')],{type:'text/csv'}));
-  a.download=`termometer_${n.getFullYear()}${p2(n.getMonth()+1)}${p2(n.getDate())}${names?'_'+names[0]:''}.csv`;
+  a.download=`termometer_${ymd(Math.min(...ts))}_${ymd(Math.max(...ts))}${names?'_'+names[0]:''}.csv`;
   a.click();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
 }
 
 /* filter jam */
 const flt=()=>{try{return JSON.parse(localStorage.getItem('flt')||'{}')}catch(_){return{}}};
-const sig=()=>{const f=flt();return f.m==='h'?'h'+f.h:f.m==='r'?'r'+f.a+'-'+f.b:'all'};
+const xsig=()=>{const p=$('xp').value;return p==='r'?'r'+$('xa').value+'~'+$('xb').value:(p==='tm'||p==='lm')?p+xRange()[0]:p};
+const sig=()=>{const f=flt();return (f.m==='h'?'h'+f.h:f.m==='r'?'r'+f.a+'-'+f.b:'all')+'|'+xsig()};
+const xkeep=rs=>{const R=xRange();return pick(rs).filter(r=>r.t>=R[0]&&r.t<=R[1])};
+const xactive=()=>xoff.size>0||$('xp').value!=='all';
 function pick(rs){
   const f=flt();if(!f.m||f.m==='a')return rs;
   if(f.m==='r'){const a=+f.a,b=+f.b;return rs.filter(r=>{const x=new Date(r.t*1000),v=x.getHours()+x.getMinutes()/60;return a<=b?(v>=a-.25&&v<=b+.25):(v>=a-.25||v<=b+.25)})}
@@ -313,8 +367,8 @@ function pick(rs){
 async function updQ(){
   if(!cfg().url){$('qn').textContent='-';$('q').textContent='Alamat Sheet belum diisi.';$('qc').className='summary-card';return}
   let n=0;const sg=sig();
-  for(const d of await allDev())n+=pick(await recs(d.name)).filter(r=>r.t>(d.sentF===sg?d.sent||0:0)).length;
-  $('qn').textContent=n;$('q').textContent=n?'Belum terkirim. Dikirim otomatis saat ada internet, atau tekan tombol di bawah.':'Semua data sudah terkirim.';
+  for(const d of await allDev()){if(xoff.has(d.name))continue;n+=xkeep(await recs(d.name)).filter(r=>r.t>(d.sentF===sg?d.sent||0:0)).length}
+  $('qn').textContent=n;$('q').textContent=(n?'Belum terkirim. Dikirim otomatis saat ada internet, atau tekan tombol di bawah.':'Semua data sudah terkirim.')+(xactive()?' Filter alat/tanggal sedang aktif.':'');
   $('qc').className='summary-card'+(n?' old':'');
 }
 
@@ -326,8 +380,9 @@ async function push(){
   if(!navigator.onLine)throw new Error('tidak ada internet');
   let sent=0;const sg=sig();dot('syncing');
   try{for(const d of await allDev()){
+    if(xoff.has(d.name))continue;
     if(d.sentF!==sg){d.sent=0;d.sentF=sg}
-    const rs=pick(await recs(d.name)).filter(r=>r.t>(d.sent||0));
+    const rs=xkeep(await recs(d.name)).filter(r=>r.t>(d.sent||0));
     for(let i=0;i<rs.length;i+=400){
       const part=rs.slice(i,i+400);
       const res=await fetch(url,{method:'POST',body:JSON.stringify({key,rows:part.map(r=>[d.label||'',d.name,fmt(r.t),r.t,r.c,r.h,r.b])})});
@@ -417,8 +472,14 @@ $('sheet').onclick=e=>{if(e.target.closest('[data-close]'))$('sheet').classList.
 
 const F0=flt();$('fm').value=F0.m||'a';$('fhv').value=F0.h||'6,9,12,15';$('fa').value=F0.a??6;$('fb').value=F0.b??15;
 const showF=()=>{const m=$('fm').value;$('fh').hidden=m!=='h';$('fr1').hidden=$('fr2').hidden=m!=='r'};
-const saveF=()=>{localStorage.setItem('flt',JSON.stringify({m:$('fm').value,h:$('fhv').value,a:$('fa').value,b:$('fb').value}));showF();updQ()};
+const saveF=()=>{localStorage.setItem('flt',JSON.stringify({m:$('fm').value,h:$('fhv').value,a:$('fa').value,b:$('fb').value}));showF();updQ();updX()};
 ['fm','fhv','fa','fb'].forEach(i=>$(i).onchange=saveF);showF();
+try{const X=JSON.parse(localStorage.getItem('xsel')||'{}');if(X.p)$('xp').value=X.p;$('xa').value=X.a||'';$('xb').value=X.b||'';(X.off||[]).forEach(n=>xoff.add(n))}catch(_){}
+const showX=()=>{$('xr1').hidden=$('xr2').hidden=$('xp').value!=='r'};
+$('xp').onchange=()=>{if($('xp').value==='r'){const t=ymd(Math.floor(Date.now()/1000));if(!$('xb').value)$('xb').value=t;if(!$('xa').value)$('xa').value=t}showX();updX()};
+$('xa').onchange=$('xb').onchange=updX;
+$('xdev').onchange=e=>{const c=e.target.closest('[data-xd]');if(!c)return;c.checked?xoff.delete(c.dataset.xd):xoff.add(c.dataset.xd);updX()};
+showX();
 
 $('tot').value=localStorage.getItem('tot')||10;
 $('tot').onchange=()=>{localStorage.setItem('tot',$('tot').value);render()};
@@ -433,22 +494,11 @@ $('addDev').onclick=async()=>{
   await putDev({name,label:l.trim(),last:0,n:0,c:null,h:null,b:null,sync:0});render();say(name+' ditambahkan.','success');
 };
 const delRecs=async n=>rq((await st('rec','readwrite')).delete(IDBKeyRange.bound([n,0],[n,1e12])));
-async function wipe(n){
-  let dev=known.get(n);
-  if(!dev)try{dev=await navigator.bluetooth.requestDevice({filters:[{name:n}],optionalServices:[SVC]})}catch(e){if(e.name!=='NotFoundError')say('Gagal memilih alat: '+e.message,1);return}
-  try{
-    say('Menghapus data '+n+'...');
-    const srv=await dev.gatt.connect();
-    const c=await (await srv.getPrimaryService(SVC)).getCharacteristic(CHR);
-    const send=a=>{const u=Uint8Array.from(a);return c.properties.writeWithoutResponse?c.writeValueWithoutResponse(u):c.writeValue(u)};
-    await send([0x36,0x12,0x34]);await new Promise(r=>setTimeout(r,1500));
-    const now=Math.floor(Date.now()/1000)+($('wib').checked?-new Date().getTimezoneOffset()*60:0);
-    await send([0x23,...new Uint8Array(new Uint32Array([now]).buffer)]);await new Promise(r=>setTimeout(r,500));
-    try{dev.gatt.disconnect()}catch(_){}
-    await delRecs(n);const d=await getDev(n);
-    await putDev({...d,last:0,n:0,sent:0,sentF:null,c:null,h:null,b:null,sync:0});
-    say(n+': data dihapus dan jam alat disetel ulang. Ambil data lagi beberapa jam kemudian.','success');render();
-  }catch(e){say('Gagal menghapus: '+e.message,1);try{dev.gatt.disconnect()}catch(_){}}
+async function removeDev(n){
+  await delRecs(n);await rq((await st('dev','readwrite')).delete(n));
+  const k=known.get(n);known.delete(n);live.delete(n);
+  try{if(k){try{k.gatt.disconnect()}catch(_){}if(k.forget)await k.forget()}}catch(_){}
+  say(n+' dihapus dari HP ini. Memori di alatnya tidak diubah.','success');render();
 }
 $('go').onclick=()=>pull();
 $('allcsv').onclick=()=>exportCsv();
@@ -467,10 +517,17 @@ $('list').onclick=async e=>{
   const r=e.target.closest('[data-ren]'),c=e.target.closest('[data-csv]');
   if(r){const d=await getDev(r.dataset.ren);const v=prompt('Nama lokasi untuk '+d.name,d.label||'');if(v!==null){d.label=v.trim();await putDev(d);render()}}
   if(c)exportCsv([c.dataset.csv]);
+  const mg=e.target.closest('[data-merge]');
+  if(mg){
+    const a=mg.dataset.merge,os=(await allDev()).filter(x=>x.name!==a);
+    const v=prompt(a+' sebenarnya alat yang mana? Datanya akan digabung ke alat itu, lalu kartu ini dihapus.\n\n'+os.map((x,i)=>(i+1)+'. '+(x.label?x.label+' ('+x.name+')':x.name)).join('\n')+'\n\nKetik nomornya:','');
+    const t=os[(parseInt(v,10)||0)-1];
+    if(t){await mergeDev(a,t.name);say(a+' digabung ke '+t.name+'.','success');render()}
+  }
   const pb=e.target.closest('[data-pull]');
   if(pb){const k=known.get(pb.dataset.pull);if(!k)say('Pilih alat ini dari daftar Bluetooth (sekali saja, selama halaman tidak dimuat ulang).');pull(k)}
   const x=e.target.closest('[data-del]');
-  if(x&&confirm('Hapus semua data '+x.dataset.del+' di HP dan di memori alat?\n\nGunakan ini kalau jam alat pernah kacau. Alat harus ada di dekat HP. Data yang sudah terkirim ke Sheet tidak ikut terhapus.'))wipe(x.dataset.del);
+  if(x&&confirm('Hapus '+x.dataset.del+' dari HP ini?\n\nData alat ini di HP ikut terhapus dan sambungan alatnya dilupakan. Memori di alatnya TIDAK diubah, dan data yang sudah terkirim ke Sheet tidak ikut terhapus.'))removeDev(x.dataset.del);
 };
 addEventListener('online',()=>{net();checkUpd(false);if(cfg().url)push().then(n=>{if(n)say(`${n} baris terkirim ke Sheet.`,'success')}).catch(()=>{})});
 addEventListener('offline',net);
