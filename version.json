@@ -1,5 +1,5 @@
 {
-  "version": "1.0.6",
+  "version": "1.1.0",
   "released": "2026-12-15",
-  "notes": "Pilihan alat dan periode di menu Ekspor sekarang juga berlaku untuk Kirim ke Sheet, dan pilihannya tersimpan."
+  "notes": "Alat tetap tersambung setelah ambil data, kartu menampilkan suhu dan kelembapan langsung dari alat, dan ada tombol Putuskan."
 }
