@@ -1,5 +1,5 @@
 {
-  "version": "1.0.2",
+  "version": "1.0.6",
   "released": "2026-12-15",
-  "notes": "Kartu alat menampilkan status Tersambung/Terputus, dan alat yang sudah dikenal bisa disambungkan langsung dari kartunya tanpa mencari di daftar Bluetooth."
+  "notes": "Pilihan alat dan periode di menu Ekspor sekarang juga berlaku untuk Kirim ke Sheet, dan pilihannya tersimpan."
 }
